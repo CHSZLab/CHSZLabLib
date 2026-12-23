@@ -72,3 +72,6 @@
 [submodule "external_repositories/red2pack"]
 	path = external_repositories/red2pack
 	url = https://github.com/KarlsruheMIS/red2pack.git
+[submodule "external_repositories/HedgeStream"]
+	path = external_repositories/HedgeStream
+	url = https://github.com/KaHIP/HedgeStream.git

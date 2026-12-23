@@ -2140,6 +2140,18 @@ target_link_libraries(_freight PRIVATE freight_static)
 install(TARGETS _freight DESTINATION chszlablib)
 
 # =============================================================================
+# HedgeStream  (Hypergraph partitioning in the hyperedge-stream model)
+# =============================================================================
+add_subdirectory(external_repositories/HedgeStream EXCLUDE_FROM_ALL)
+
+pybind11_add_module(_hedgestream bindings/hedgestream_binding.cpp)
+target_link_libraries(_hedgestream PRIVATE hedgestream::hedgestream hedgestream_flags)
+# Fused multiply-adds round differently. Without them, the partitions do not
+# depend on the instruction set for which the compiler generates code.
+target_compile_options(_hedgestream PRIVATE -ffp-contract=off)
+install(TARGETS _hedgestream DESTINATION chszlablib)
+
+# =============================================================================
 # HyperMIS  (Maximum Independent Set on Hypergraphs)
 # =============================================================================
 set(HYPERMIS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external_repositories/HyperMIS)

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import warnings
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Literal, Sequence
 
 import numpy as np
@@ -45,6 +48,8 @@ FreightAlgorithm = Literal[
 ]
 
 FreightObjective = Literal["cut_net", "connectivity"]
+
+HedgeStreamObjective = Literal["connectivity", "cut_net"]
 
 _ORIENTATION_ALGO_MAP = {"two_approx", "dfs", "combined"}
 
@@ -198,7 +203,7 @@ class StreamClusterResult:
 
 @dataclass
 class StreamHypergraphPartitionResult:
-    """Result of streaming hypergraph partitioning (FREIGHT)."""
+    """Result of streaming hypergraph partitioning (FREIGHT, HedgeStream)."""
 
     assignment: np.ndarray
     """Partition assignment for each node (0-indexed)."""
@@ -271,6 +276,9 @@ class Decomposition:
     FREIGHT_OBJECTIVES: tuple[str, ...] = ("cut_net", "connectivity")
     """Valid objectives for :meth:`stream_hypergraph_partition`."""
 
+    HEDGESTREAM_OBJECTIVES: tuple[str, ...] = ("connectivity", "cut_net")
+    """Valid objectives for :meth:`hyperedge_stream_partition`."""
+
     PROCESS_MAP_STRATEGIES: tuple[str, ...] = (
         "naive", "layer", "queue", "nb_layer",
     )
@@ -305,6 +313,7 @@ class Decomposition:
             "motif_cluster": "Local motif clustering (HeidelbergMotifClustering)",
             "stream_cluster": "Streaming graph clustering (CluStRE)",
             "stream_hypergraph_partition": "Streaming hypergraph partitioning (FREIGHT)",
+            "hyperedge_stream_partition": "Hyperedge-stream hypergraph partitioning (HedgeStream)",
             "hypergraph_mincut": "Exact hypergraph minimum cut (HeiCut)",
             "process_map": "Hierarchical process mapping (SharedMap)",
         }
@@ -957,6 +966,93 @@ class Decomposition:
             suppress_output=suppress_output,
         )
 
+        return StreamHypergraphPartitionResult(assignment=assignment)
+
+    # --- HedgeStream: Hyperedge-Stream Hypergraph Partitioning ---
+
+    @staticmethod
+    def hyperedge_stream_partition(
+        hg: "HyperGraph | str | os.PathLike[str]",
+        k: int = 2,
+        imbalance: float = 3.0,
+        objective: HedgeStreamObjective = "connectivity",
+        num_streams_passes: int = 5,
+        buffer_capacity: int = 16384,
+    ) -> StreamHypergraphPartitionResult:
+        """Partition a hypergraph using HedgeStream.
+
+        HedgeStream streams the hyperedges (nets) instead of the nodes. Given
+        a path to an hMETIS file, it reads the file net by net in every pass
+        and never holds the hypergraph in memory. The algorithm is
+        deterministic; all interfaces compute the same partition for the same
+        nets in the same order.
+
+        Node and hyperedge weights are ignored (with a warning).
+
+        Parameters
+        ----------
+        hg : HyperGraph or path
+            Input hypergraph, or path to a file in hMETIS format.
+        k : int
+            Number of partitions (must be >= 2).
+        imbalance : float
+            Allowed imbalance in percent (3.0 means 3%).
+        objective : str
+            Optimization objective. ``"connectivity"`` (default) or
+            ``"cut_net"`` (minimize number of cut nets).
+        num_streams_passes : int
+            Number of streaming passes. More passes improve quality.
+        buffer_capacity : int
+            HedgeStream defers nets with few assigned nodes in a buffer of at
+            most this many nets, which improves quality. ``0`` disables the
+            buffer: every net is processed on arrival.
+
+        Returns
+        -------
+        StreamHypergraphPartitionResult
+            ``assignment`` (ndarray) -- partition ID per node (0-indexed).
+
+        Raises
+        ------
+        ValueError
+            If a parameter is out of range.
+        RuntimeError
+            If the file cannot be read or is malformed.
+
+        Examples
+        --------
+        >>> from chszlablib import HyperGraph, Decomposition
+        >>> hg = HyperGraph.from_edge_list([[0,1,2], [1,2,3], [3,4,5]])
+        >>> r = Decomposition.hyperedge_stream_partition(hg, k=2)
+        >>> print(r.assignment)
+        """
+        from chszlablib._hedgestream import partition_csr, partition_file
+
+        epsilon = _hedgestream_epsilon(k, imbalance)
+        if num_streams_passes < 1:
+            raise ValueError(f"num_streams_passes must be >= 1, got {num_streams_passes}")
+
+        if isinstance(hg, (str, os.PathLike)):
+            assignment, num_missing_nets, weighted = partition_file(
+                os.fspath(hg), k, epsilon, objective, num_streams_passes,
+                buffer_capacity,
+            )
+            if num_missing_nets > 0:
+                warnings.warn(
+                    f"{os.fspath(hg)}: the header announces {num_missing_nets} "
+                    "more nets than the file contains", stacklevel=2,
+                )
+        else:
+            hg.finalize()
+            weighted = bool(np.any(hg.node_weights != 1) or np.any(hg.edge_weights != 1))
+            if hg.num_nodes == 0:
+                return StreamHypergraphPartitionResult(assignment=np.empty(0, dtype=np.int32))
+            assignment = partition_csr(
+                hg.eptr, hg.everts, hg.num_nodes, k, epsilon, objective, num_streams_passes,
+                buffer_capacity,
+            )
+        if weighted:
+            warnings.warn("HedgeStream ignores node and hyperedge weights", stacklevel=2)
         return StreamHypergraphPartitionResult(assignment=assignment)
 
     # --- VieCut: Minimum Cut ---
@@ -2200,6 +2296,106 @@ class FreightPartitioner:
 
     def get_assignment(self) -> StreamHypergraphPartitionResult:
         """Return the partition assignment for all nodes.
+
+        Returns
+        -------
+        StreamHypergraphPartitionResult
+            ``assignment`` (ndarray) -- partition ID per node.
+        """
+        return StreamHypergraphPartitionResult(
+            assignment=self._impl.get_assignment(),
+        )
+
+
+# ---------------------------------------------------------------------------
+# HedgeStreamPartitioner (true streaming, net by net)
+# ---------------------------------------------------------------------------
+
+
+def _hedgestream_epsilon(k: int, imbalance: float) -> float:
+    """Check the parameters and convert percent to the ``-e`` of the program."""
+    if k < 2:
+        raise ValueError(f"k must be >= 2, got {k}")
+    if not imbalance >= 0:
+        raise ValueError(f"imbalance must be >= 0, got {imbalance}")
+    # Decimal: 0.1 / 100 differs from 0.001 in the last bit.
+    return float(Decimal(str(float(imbalance))) / 100)
+
+
+class HedgeStreamPartitioner:
+    """True streaming hypergraph partitioner using HedgeStream.
+
+    Nets (hyperedges) arrive one by one. Memory is O(num_nodes + k) plus a
+    buffer of at most ``buffer_capacity`` nets; without the buffer, no net is
+    ever stored.
+
+    Optionally, stream the same nets again in further passes to improve the
+    partition; call :meth:`end_pass` between two passes. The result is
+    bit-identical to :meth:`Decomposition.hyperedge_stream_partition` with the
+    same number of passes over the same nets in the same order.
+
+    Usage::
+
+        hp = HedgeStreamPartitioner(num_nodes=6, num_nets=3, k=2)
+        for net in [[0, 1, 2], [2, 3, 4], [4, 5, 0]]:
+            hp.add_net(net)
+        result = hp.get_assignment()
+        print(result.assignment)
+
+    Parameters
+    ----------
+    num_nodes : int
+        Total number of nodes in the hypergraph.
+    num_nets : int
+        Number of nets with at least two nodes in one pass. It scales the
+        balance penalty; an estimate works, but bit-identical results to the
+        other interfaces need the exact number.
+    k : int
+        Number of partitions (must be >= 2).
+    imbalance : float
+        Allowed imbalance in percent (3.0 means 3%).
+    objective : str
+        Optimization objective: ``"connectivity"`` or ``"cut_net"``.
+    buffer_capacity : int
+        Defer nets with few assigned nodes in a buffer of at most this many
+        nets, which improves quality. ``0`` disables the buffer: every net is
+        processed on arrival.
+    """
+
+    def __init__(
+        self,
+        num_nodes: int,
+        num_nets: int,
+        k: int = 2,
+        imbalance: float = 3.0,
+        objective: HedgeStreamObjective = "connectivity",
+        buffer_capacity: int = 16384,
+    ):
+        from chszlablib._hedgestream import HedgeStreamPartitioner as _HP
+
+        self._impl = _HP(
+            num_nodes, num_nets, k, _hedgestream_epsilon(k, imbalance), objective,
+            buffer_capacity,
+        )
+
+    def add_net(self, nodes: Sequence[int]) -> None:
+        """Process the next net of the stream.
+
+        Nets with fewer than two nodes are ignored.
+
+        Parameters
+        ----------
+        nodes : sequence of int
+            Distinct nodes of the net (0-indexed).
+        """
+        self._impl.add_net(nodes)
+
+    def end_pass(self) -> None:
+        """End the current pass; the next :meth:`add_net` starts another one."""
+        self._impl.end_pass()
+
+    def get_assignment(self) -> StreamHypergraphPartitionResult:
+        """End the current pass and return the partition.
 
         Returns
         -------

@@ -141,6 +141,7 @@ For full algorithmic control (custom parameter tuning, every possible knob), use
 | [KaHIP](docs/graph-partitioning.md) | Graph partitioning | KaFFPa (7 modes incl. `ultra`), connected blocks, KaFFPaE (evolutionary), node separators, nested dissection |
 | [HeiStream](docs/streaming-partitioning.md) | Streaming partitioning | Fennel, BuffCut, parallel pipeline, restreaming |
 | [FREIGHT](docs/streaming-hypergraph-partitioning.md) | Streaming hypergraph partitioning | Fennel, Fennel Approx Sqrt, LDG, Hashing (one-pass, O(k+nets) memory) |
+| [HedgeStream](docs/hyperedge-stream-partitioning.md) | Hyperedge-stream hypergraph partitioning | Affinity sketches with bounded net buffer, restreaming; streams hMETIS files from disk |
 | [SharedMap](docs/process-mapping.md) | Process mapping | Hierarchical process mapping (fast/eco/strong modes) |
 
 **Decomposition — Clustering**
@@ -259,6 +260,10 @@ from chszlablib import HyperGraph
 hg = HyperGraph.from_edge_list([[0, 1, 2], [2, 3, 4], [4, 5, 0]], num_nodes=6)
 shp = Decomposition.stream_hypergraph_partition(hg, k=2)
 print(f"Hypergraph partition: {shp.assignment}")
+
+# --- Hyperedge-stream hypergraph partitioning (HedgeStream) ---
+hsp = Decomposition.hyperedge_stream_partition(hg, k=2)  # or the path of an hMETIS file
+print(f"Hyperedge-stream partition: {hsp.assignment}")
 
 # --- Process mapping (SharedMap) ---
 pm = Decomposition.process_map(g, hierarchy=[2, 3], distance=[1, 10], mode="fast")
@@ -590,6 +595,8 @@ Graph decomposition: partitioning, clustering, cuts, and process mapping.
 | [`HeiStreamPartitioner`](#api-heistreampartitioner) | Streaming graph partitioning (node-by-node) | HeiStream |
 | [`stream_hypergraph_partition`](#api-stream-hypergraph-partition) | Streaming hypergraph partitioning | FREIGHT |
 | [`FreightPartitioner`](#api-freightpartitioner) | Streaming hypergraph partitioning (node-by-node) | FREIGHT |
+| [`hyperedge_stream_partition`](#api-hyperedge-stream-partition) | Hyperedge-stream hypergraph partitioning | HedgeStream |
+| [`HedgeStreamPartitioner`](#api-hedgestreampartitioner) | Hyperedge-stream hypergraph partitioning (net-by-net) | HedgeStream |
 | [`process_map`](#api-process-map) | Hierarchical process mapping | SharedMap |
 
 **Clustering**
@@ -825,6 +832,37 @@ result = fp.get_assignment()  # -> StreamHypergraphPartitionResult
 ```
 
 Nets are identified by their sorted vertex sets — `[0, 2, 1]` and `[0, 1, 2]` are automatically recognized as the same net.
+
+
+<a id="api-hyperedge-stream-partition"></a>
+
+#### `Decomposition.hyperedge_stream_partition(hg, ...)`: Hyperedge-Stream Hypergraph Partitioning (HedgeStream)
+
+**Problem.** Partition the nodes of a hypergraph into $k$ balanced blocks minimizing the **connectivity** or **cut-net** objective while the hyperedges arrive one by one. `hg` is a `HyperGraph` or the path of an hMETIS file, which is then streamed from disk and never held in memory.
+
+```python
+Decomposition.hyperedge_stream_partition(hg, k=2, imbalance=3.0, objective="connectivity",
+                                         num_streams_passes=5,
+                                         buffer_capacity=16384) -> StreamHypergraphPartitionResult
+```
+
+All interfaces run the original C++ code and compute bit-identical partitions. Weights are ignored. See [docs/hyperedge-stream-partitioning.md](docs/hyperedge-stream-partitioning.md) for full parameter documentation.
+
+
+<a id="api-hedgestreampartitioner"></a>
+
+#### `HedgeStreamPartitioner`: True Hyperedge Streaming (HedgeStream)
+
+**Problem.** Same as `hyperedge_stream_partition`, but the nets are passed one at a time and are not stored, except in a bounded buffer that is optional (`buffer_capacity=0` disables it).
+
+```python
+from chszlablib import HedgeStreamPartitioner
+
+hp = HedgeStreamPartitioner(num_nodes=6, num_nets=3, k=2)
+for net in [[0, 1, 2], [2, 3, 4], [4, 5, 0]]:
+    hp.add_net(net)
+result = hp.get_assignment()  # -> StreamHypergraphPartitionResult
+```
 
 
 <a id="api-process-map"></a>
@@ -1860,6 +1898,7 @@ CHSZLabLib/
 │   ├── HeiCut/                  # Hypergraph minimum cut
 │   ├── CluStRE/                 # Streaming graph clustering
 │   ├── FREIGHT/                 # Streaming hypergraph partitioning
+│   ├── HedgeStream/             # Hyperedge-stream hypergraph partitioning
 │   ├── fpt-max-cut/             # Maximum cut
 │   ├── HeidelbergMotifClustering/ # Motif clustering
 │   ├── HeiHGM_Bmatching/        # Hypergraph b-matching
@@ -1898,6 +1937,8 @@ CHSZLabLib/
 | Cluster a graph in streaming fashion | `Decomposition.stream_cluster` | `mode`, `resolution_param` |
 | Partition a streaming hypergraph | `Decomposition.stream_hypergraph_partition` | `k`, `algorithm`, `objective` |
 | Partition a streaming hypergraph (node-by-node) | `FreightPartitioner` | `num_nodes`, `num_nets`, `k` |
+| Partition an hMETIS file without loading it | `Decomposition.hyperedge_stream_partition` | `k`, `objective`, `num_streams_passes` |
+| Partition a streaming hypergraph (net-by-net) | `HedgeStreamPartitioner` | `num_nodes`, `num_nets`, `k` |
 | Find the minimum cut of a hypergraph | `Decomposition.hypergraph_mincut` | `algorithm`, `threads` |
 | Compute a fill-reducing ordering | `Decomposition.node_ordering` | `mode` |
 | Find a node separator | `Decomposition.node_separator` | `num_parts`, `mode` |
@@ -1947,6 +1988,12 @@ from chszlablib import FreightPartitioner
 fp = FreightPartitioner(num_nodes=6, num_nets=3, k=2)                   # true streaming partitioner
 fp.assign_node(0, nets=[[0,1,2],[0,4,5]]); fp.get_assignment()          # stream & collect
 
+Decomposition.hyperedge_stream_partition(hg, k=2)                       # hyperedge-stream partition
+Decomposition.hyperedge_stream_partition("file.hgr", k=2)               # stream the file from disk
+from chszlablib import HedgeStreamPartitioner
+hp = HedgeStreamPartitioner(num_nodes=6, num_nets=3, k=2)               # true streaming, net by net
+hp.add_net([0,1,2]); hp.add_net([2,3,4]); hp.get_assignment()           # stream & collect
+
 hg = HyperGraph.from_edge_list([[0,1,2],[2,3,4],[4,5]])
 IndependenceProblems.hypermis(hg)                                       # hypergraph IS (reductions + ILP, needs gurobipy)
 Decomposition.hypergraph_mincut(hg)                                     # hypergraph min-cut (kernelizer)
@@ -1983,6 +2030,7 @@ Decomposition.HYPERGRAPH_MINCUT_ALGORITHMS # ("kernelizer", "ilp", "submodular",
 Decomposition.PROCESS_MAP_MODES           # ("fast", "eco", "strong")
 Decomposition.FREIGHT_ALGORITHMS          # ("fennel_approx_sqrt", "fennel", "ldg", "hashing")
 Decomposition.FREIGHT_OBJECTIVES          # ("cut_net", "connectivity")
+Decomposition.HEDGESTREAM_OBJECTIVES      # ("connectivity", "cut_net")
 
 from chszlablib import IndependenceProblems, StreamingBMatcher, DynEdgeOrientation, DynMatching
 IndependenceProblems.BMATCHING_ALGORITHMS  # ("greedy_random", "greedy_weight_desc", ..., "reductions", "ils")
@@ -2252,6 +2300,22 @@ If you use CHSZLabLib in your research, please cite the relevant papers for each
   publisher = {Schloss Dagstuhl -- Leibniz-Zentrum f{\"u}r Informatik},
   year      = {2023},
   doi       = {10.4230/LIPIcs.SEA.2023.15}
+}
+```
+
+### HedgeStream (Hyperedge-Stream Hypergraph Partitioning)
+
+```bibtex
+@article{hedgestream2026,
+  author     = {Christian Schulz},
+  title      = {Balanced Hypergraph Partitioning in the Hyperedge-Stream Model},
+  journal    = {CoRR},
+  volume     = {abs/2612.22993},
+  year       = {2026},
+  url        = {https://arxiv.org/abs/2612.22993},
+  doi        = {10.48550/arXiv.2612.22993},
+  eprinttype = {arXiv},
+  eprint     = {2612.22993}
 }
 ```
 
