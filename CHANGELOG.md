@@ -2,7 +2,7 @@
 
 All notable changes to CHSZLabLib are documented in this file. Versions before 0.6.1 are listed on the [GitHub tags page](https://github.com/CHSZLab/CHSZLabLib/tags).
 
-## [Unreleased]
+## [0.6.3] (2026-12-24)
 
 ### Added
 
