@@ -2,6 +2,12 @@
 
 All notable changes to CHSZLabLib are documented in this file. Versions before 0.6.1 are listed on the [GitHub tags page](https://github.com/CHSZLab/CHSZLabLib/tags).
 
+## [Unreleased]
+
+### Changed
+
+- **HedgeStream v1.0.1:** `Decomposition.hyperedge_stream_partition` and `HedgeStreamPartitioner` compute the same partitions on Linux and macOS, and the same as the default build of the `hedgestream` program. Most partitions differ from those of 0.6.3; the average quality is the same.
+
 ## [0.6.3] (2026-12-24)
 
 ### Added

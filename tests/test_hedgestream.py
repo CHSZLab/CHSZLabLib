@@ -3,7 +3,6 @@
 import os
 import random
 import subprocess
-import sys
 import zlib
 
 import numpy as np
@@ -18,7 +17,7 @@ from chszlablib import (
 )
 
 SMALL_NETS = [[0, 1, 2], [2, 3, 4], [4, 5, 0]]
-PLATFORM_SEED, PLATFORM_CHECKSUM = 41, 110214335
+PLATFORM_SEED, PLATFORM_CHECKSUM = 41, 2168716001
 
 
 def make_nets(num_nodes=600, num_nets=1500, seed=1):
@@ -124,11 +123,9 @@ class TestAllInterfacesAgree:
 
 
 class TestHyperedgeStreamPartition:
-    @pytest.mark.skipif(sys.platform == "darwin",
-                        reason="libc++ orders ties differently than libstdc++")
-    def test_same_partition_in_every_build(self):
+    def test_same_partition_on_every_platform(self):
         """Checksum of a partition that changes if the compiler fuses
-        multiplications and additions (see CMakeLists.txt)."""
+        multiplications and additions, or orders ties differently."""
         nets = make_nets(seed=PLATFORM_SEED)
         assignment = stream(nets, 600, k=8)
         assert assignment.dtype == np.int32
