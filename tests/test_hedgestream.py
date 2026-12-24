@@ -51,6 +51,18 @@ def stream(nets, num_nodes, num_streams_passes=5, **parameters):
     return partitioner.get_assignment().assignment
 
 
+def stream_batches(nets, num_nodes, batch_size, dtype=np.int32, num_streams_passes=5, **parameters):
+    eptr = np.cumsum([0] + [len(net) for net in nets])
+    everts = np.array([v for net in nets for v in net], dtype=dtype)
+    num_nets = sum(len(net) >= 2 for net in nets)
+    partitioner = HedgeStreamPartitioner(num_nodes, num_nets, **parameters)
+    for _ in range(num_streams_passes):
+        for first in range(0, len(nets), batch_size):
+            partitioner.add_nets(eptr[first:first + batch_size + 1], everts)
+        partitioner.end_pass()
+    return partitioner.get_assignment().assignment
+
+
 def connectivity(nets, assignment):
     return sum(len(set(assignment[net])) - 1 for net in nets)
 
@@ -76,10 +88,14 @@ class TestAllInterfacesAgree:
         path = write_file(tmp_path / "g.hgr", nets, num_nodes)
 
         from_file = Decomposition.hyperedge_stream_partition(path, **parameters).assignment
+        from_disk = Decomposition.hyperedge_stream_partition(
+            path, stream_from_disk=True, **parameters).assignment
+        np.testing.assert_array_equal(from_disk, from_file)
         in_memory = Decomposition.hyperedge_stream_partition(
             read_hmetis(path), **parameters).assignment
         np.testing.assert_array_equal(in_memory, from_file)
         np.testing.assert_array_equal(stream(nets, num_nodes, **parameters), from_file)
+        np.testing.assert_array_equal(stream_batches(nets, num_nodes, 64, **parameters), from_file)
 
         k = parameters.get("k", 2)
         limit = (1 + parameters.get("imbalance", 3.0) / 100) * -(-num_nodes // k)
@@ -141,19 +157,22 @@ class TestHyperedgeStreamPartition:
                 r = Decomposition.hyperedge_stream_partition(source)
             np.testing.assert_array_equal(r.assignment, expected)
 
-    def test_truncated_file(self, tmp_path):
+    @pytest.mark.parametrize("stream_from_disk", [False, True])
+    def test_truncated_file(self, tmp_path, stream_from_disk):
         path = tmp_path / "g.hgr"
         path.write_text("3 4\n1 2\n3 4\n")
         with pytest.warns(UserWarning, match="1 more nets"):
-            Decomposition.hyperedge_stream_partition(path)
+            Decomposition.hyperedge_stream_partition(path, stream_from_disk=stream_from_disk)
 
-    def test_invalid_files(self, tmp_path):
+    @pytest.mark.parametrize("stream_from_disk", [False, True])
+    def test_invalid_files(self, tmp_path, stream_from_disk):
         with pytest.raises(RuntimeError, match="cannot open"):
-            Decomposition.hyperedge_stream_partition(tmp_path / "missing.hgr")
+            Decomposition.hyperedge_stream_partition(
+                tmp_path / "missing.hgr", stream_from_disk=stream_from_disk)
         path = tmp_path / "g.hgr"
         path.write_text("1 4\n1 5\n")
         with pytest.raises(RuntimeError, match="pin outside"):
-            Decomposition.hyperedge_stream_partition(path)
+            Decomposition.hyperedge_stream_partition(path, stream_from_disk=stream_from_disk)
 
     @pytest.mark.parametrize("parameters, message", [
         ({"k": 1}, "k must be >= 2"),
@@ -197,3 +216,55 @@ class TestHedgeStreamPartitioner:
         with pytest.raises(ValueError, match="at least one vertex"):
             HedgeStreamPartitioner(0, 0)
 
+    @pytest.mark.parametrize("dtype", [np.int32, np.int64, np.uint16, ">i4"])
+    def test_array_types(self, dtype):
+        nets = make_nets()
+        expected = stream(nets, 600, k=8)
+        arrays = [np.array(net, dtype=dtype) for net in nets]
+        np.testing.assert_array_equal(stream(arrays, 600, k=8), expected)
+        strided = [np.repeat(net, 2)[::2] for net in arrays]
+        np.testing.assert_array_equal(stream(strided, 600, k=8), expected)
+        for batch_size in (1, 7, len(nets)):
+            np.testing.assert_array_equal(
+                stream_batches(nets, 600, batch_size, dtype, k=8), expected)
+
+    def test_other_sequences(self):
+        expected = stream(SMALL_NETS, 6)
+        for convert in (tuple, lambda net: [np.int64(v) for v in net]):
+            np.testing.assert_array_equal(stream([convert(n) for n in SMALL_NETS], 6), expected)
+        for net in ([0, 1.5], [0, None], [0, 2**70], 3, None):
+            with pytest.raises(TypeError):
+                HedgeStreamPartitioner(6, 3).add_net(net)
+
+    @pytest.mark.parametrize("node", [-1, 6, 2**32])  # 2**32 is 0 in 32 bits
+    def test_invalid_node_in_array(self, node):
+        partitioner = HedgeStreamPartitioner(6, 3)
+        with pytest.raises(ValueError, match="is not in"):
+            partitioner.add_net(np.array([1, node]))
+        with pytest.raises(ValueError, match="is not in"):
+            partitioner.add_nets([0, 2, 4], [0, 1, 2, node])
+
+    @pytest.mark.parametrize("eptr", [[], [-1, 2], [0, 5], [0, 3, 1, 4]], ids=str)
+    def test_invalid_offsets(self, eptr):
+        with pytest.raises(ValueError, match="eptr"):
+            HedgeStreamPartitioner(6, 3).add_nets(eptr, [0, 1, 2, 3])
+
+    def test_invalid_array_shapes_and_types(self):
+        partitioner = HedgeStreamPartitioner(6, 3)
+        with pytest.raises(TypeError):
+            partitioner.add_net(np.array([[0, 1], [2, 3]]))
+        with pytest.raises(TypeError):
+            partitioner.add_net(np.array([0.0, 1.5]))
+        with pytest.raises(TypeError):
+            partitioner.add_nets([0, 2], [0.0, 1.5])
+
+    def test_invalid_batch_has_no_effect(self):
+        nets = make_nets()
+        partitioner = HedgeStreamPartitioner(600, sum(len(net) >= 2 for net in nets), k=8)
+        with pytest.raises(ValueError):
+            partitioner.add_nets([0, 2, 4], [0, 1, 2, 600])
+        partitioner.add_nets([0], [])
+        for net in nets:
+            partitioner.add_net(net)
+        np.testing.assert_array_equal(
+            partitioner.get_assignment().assignment, stream(nets, 600, 1, k=8))

@@ -978,13 +978,13 @@ class Decomposition:
         objective: HedgeStreamObjective = "connectivity",
         num_streams_passes: int = 5,
         buffer_capacity: int = 16384,
+        stream_from_disk: bool = False,
     ) -> StreamHypergraphPartitionResult:
         """Partition a hypergraph using HedgeStream.
 
-        HedgeStream streams the hyperedges (nets) instead of the nodes. Given
-        a path to an hMETIS file, it reads the file net by net in every pass
-        and never holds the hypergraph in memory. The algorithm is
-        deterministic; all interfaces compute the same partition for the same
+        HedgeStream streams the hyperedges (nets) instead of the nodes. A
+        file is loaded once, or read again in every pass and never held in
+        memory with ``stream_from_disk=True``. The algorithm is deterministic; all interfaces compute the same partition for the same
         nets in the same order.
 
         Node and hyperedge weights are ignored (with a warning).
@@ -1006,6 +1006,9 @@ class Decomposition:
             HedgeStream defers nets with few assigned nodes in a buffer of at
             most this many nets, which improves quality. ``0`` disables the
             buffer: every net is processed on arrival.
+        stream_from_disk : bool
+            If ``hg`` is a path, read the file in small chunks in every pass
+            instead of loading it. Needs less memory but more time.
 
         Returns
         -------
@@ -1035,7 +1038,7 @@ class Decomposition:
         if isinstance(hg, (str, os.PathLike)):
             assignment, num_missing_nets, weighted = partition_file(
                 os.fspath(hg), k, epsilon, objective, num_streams_passes,
-                buffer_capacity,
+                buffer_capacity, stream_from_disk,
             )
             if num_missing_nets > 0:
                 warnings.warn(
@@ -2322,10 +2325,16 @@ def _hedgestream_epsilon(k: int, imbalance: float) -> float:
     return float(Decimal(str(float(imbalance))) / 100)
 
 
+def _to_int64(array: np.ndarray) -> np.ndarray:
+    """Convert integers to int64; reject floats, except for an empty list."""
+    return array.astype(np.int64, casting="same_kind" if array.size else "unsafe", copy=False)
+
+
 class HedgeStreamPartitioner:
     """True streaming hypergraph partitioner using HedgeStream.
 
-    Nets (hyperedges) arrive one by one. Memory is O(num_nodes + k) plus a
+    Nets (hyperedges) arrive one by one (:meth:`add_net`) or in batches
+    (:meth:`add_nets`). Memory is O(num_nodes + k) plus a
     buffer of at most ``buffer_capacity`` nets; without the buffer, no net is
     ever stored.
 
@@ -2389,6 +2398,32 @@ class HedgeStreamPartitioner:
             Distinct nodes of the net (0-indexed).
         """
         self._impl.add_net(nodes)
+
+    def add_nets(self, eptr: Sequence[int], everts: Sequence[int]) -> None:
+        """Process the next nets of the stream in one call.
+
+        Equivalent to calling :meth:`add_net` for every net of the batch, but
+        much faster for many small nets. Net ``i`` consists of the nodes
+        ``everts[eptr[i]:eptr[i + 1]]``, as in :class:`HyperGraph`. ``eptr``
+        need not start at 0, so ``add_nets(eptr[a:b + 1], everts)`` processes
+        the nets ``a`` to ``b - 1`` of a larger hypergraph.
+
+        Parameters
+        ----------
+        eptr : sequence of int
+            Offsets into ``everts``, one more than the number of nets.
+        everts : sequence of int
+            Nodes of the nets (0-indexed), distinct inside each net.
+
+        Raises
+        ------
+        ValueError
+            If the batch is invalid. None of its nets is processed then.
+        """
+        everts = np.ascontiguousarray(everts)
+        if everts.dtype != np.int32:
+            everts = _to_int64(everts)
+        self._impl.add_nets(_to_int64(np.ascontiguousarray(eptr)), everts)
 
     def end_pass(self) -> None:
         """End the current pass; the next :meth:`add_net` starts another one."""

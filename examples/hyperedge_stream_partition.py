@@ -4,7 +4,8 @@ from chszlablib import Decomposition, HedgeStreamPartitioner, read_hmetis
 
 # Stream the file from disk, the hypergraph is never loaded
 for objective in Decomposition.HEDGESTREAM_OBJECTIVES:
-    result = Decomposition.hyperedge_stream_partition(sys.argv[1], k=4, objective=objective)
+    result = Decomposition.hyperedge_stream_partition(sys.argv[1], k=4, objective=objective,
+                                                      stream_from_disk=True)
     print(f"Objective: {objective}")
     print(f"  Assignment: {result.assignment}")
 

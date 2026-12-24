@@ -6,7 +6,7 @@ All notable changes to CHSZLabLib are documented in this file. Versions before 0
 
 ### Added
 
-- **HedgeStream (v1.0):** hypergraph partitioning in the hyperedge-stream model. `Decomposition.hyperedge_stream_partition(hg, ...)` takes a `HyperGraph` or the path of an hMETIS file, which is streamed from disk. `HedgeStreamPartitioner` takes the nets one by one, optionally without any buffer. All interfaces link the original C++ code and compute bit-identical partitions. See `docs/hyperedge-stream-partitioning.md`.
+- **HedgeStream (v1.0):** hypergraph partitioning in the hyperedge-stream model. `Decomposition.hyperedge_stream_partition(hg, ...)` takes a `HyperGraph` or the path of an hMETIS file, which is loaded once or streamed from disk (`stream_from_disk=True`). `HedgeStreamPartitioner` takes the nets one by one or in batches, optionally without any buffer. All interfaces link the original C++ code and compute bit-identical partitions. See `docs/hyperedge-stream-partitioning.md`.
 
 ## [0.6.2] (2026-11-21)
 
