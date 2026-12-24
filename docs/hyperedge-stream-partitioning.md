@@ -26,13 +26,7 @@ There are four ways to pass the hypergraph:
 
 CHSZLabLib links the original C++ library; nothing is reimplemented. HedgeStream is deterministic and has no random seed. All interfaces compute **bit-identical partitions** for the same nets in the same order, with the same order of nodes inside each net. `read_hmetis` keeps the order of the file; `HyperGraph.from_edge_list` sorts the nodes of each net.
 
-The `hedgestream` command line program computes the same partitions if it is compiled without fused multiply-adds, which round differently:
-
-```console
-cmake -S . -B build -DCMAKE_CXX_FLAGS=-ffp-contract=off && cmake --build build --parallel
-```
-
-Linux and macOS can compute different partitions of the same hypergraph, because HedgeStream v1.0 leaves the order of some ties to the C++ standard library. On each platform, all interfaces agree.
+The `hedgestream` command line program (v1.0.1 or newer) computes the same partitions, and so do all platforms.
 
 ---
 
